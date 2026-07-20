@@ -1,0 +1,511 @@
+\documentclass[12pt]{article}
+
+% ---------- Layout aproximado do template SBC (sbc-template) ----------
+\usepackage[a4paper,top=2.5cm,bottom=2.5cm,left=1.75cm,right=1.75cm]{geometry}
+\usepackage{multicol}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{amsmath,amssymb}
+\usepackage{hyperref}
+\usepackage{times}
+\usepackage{caption}
+\usepackage{float}
+\usepackage{titlesec}
+\usepackage{microtype}
+
+% Sem o pacote de hifenização em português instalado neste TeX Live, aumentamos a tolerância
+% de justificação para evitar que palavras longas estourem a margem (overfull hbox).
+\sloppy
+\tolerance=3000
+\emergencystretch=3em
+
+\titleformat{\section}{\normalfont\large\bfseries}{\thesection.}{0.5em}{}
+\titleformat{\subsection}{\normalfont\normalsize\bfseries}{\thesubsection.}{0.5em}{}
+
+\title{\vspace{-1cm}\textbf{Classificação de Pneumonia em Radiografias de Tórax com VGG16 e Interpretabilidade via Grad-CAM}}
+\author{Ryan Freitas de Sousa\\
+\small Disciplina de Redes Neurais Convolucionais\\
+\small \{email\_institucional@instituicao.edu.br\}}
+\date{}
+
+\begin{document}
+
+\twocolumn[
+\begin{@twocolumnfalse}
+\maketitle
+
+\begin{abstract}
+\noindent A pneumonia é uma das principais causas de morbidade e mortalidade infantil no mundo, e seu
+diagnóstico por radiografia de tórax depende fortemente da experiência do radiologista. Este trabalho
+investiga o uso da rede convolucional VGG16, pré-treinada na ImageNet, para a classificação binária de
+radiografias de tórax em \emph{NORMAL} e \emph{PNEUMONIA}, comparando duas estratégias de
+\textit{transfer learning}: extração de características com a base convolucional congelada e ajuste
+fino (\textit{fine-tuning}) das últimas camadas convolucionais. Os modelos são avaliados no conjunto de
+dados público \textit{Chest X-Ray Images (Pneumonia)} por meio de acurácia, precisão, sensibilidade,
+especificidade, F1-\textit{score}, curva ROC e AUC-ROC; o modelo com melhor desempenho é então
+submetido a uma análise de interpretabilidade via Grad-CAM, com mapas de ativação para exemplos
+classificados corretamente, falsos positivos e falsos negativos, avaliando a plausibilidade clínica das
+regiões utilizadas na decisão. Os resultados mostram um contraste relevante entre as duas estratégias: o
+Experimento~1 (base congelada) obteve a maior AUC-ROC (0,895) e altíssima especificidade (0,98), porém
+sensibilidade muito baixa (0,43) para a classe PNEUMONIA, deixando de identificar a maioria dos casos
+positivos; já o Experimento~2 (\textit{fine-tuning} do último bloco convolucional) apresentou desempenho
+mais equilibrado, com acurácia de 0,78 e sensibilidade de 0,79, ao custo de uma AUC ligeiramente menor
+(0,874). Esse resultado evidencia que a métrica AUC, isoladamente, pode não refletir o comportamento mais
+útil clinicamente no limiar de decisão padrão (0,5), reforçando a importância de se avaliar sensibilidade
+e especificidade em conjunto. A análise de Grad-CAM, aplicada ao modelo de maior AUC, é discutida à luz
+dessa limitação de sensibilidade. Discute-se também as limitações do estudo e direções futuras para
+tornar o modelo mais robusto e clinicamente confiável.
+
+\vspace{0.3cm}
+\noindent \textbf{Palavras-chave:} Redes Neurais Convolucionais; VGG16; Transfer Learning; Classificação
+de Imagens Médicas; Pneumonia; Grad-CAM.
+\end{abstract}
+
+\vspace{0.5cm}
+\end{@twocolumnfalse}
+]
+
+\section{Introdução}
+
+A pneumonia é responsável por uma parcela significativa das internações e óbitos por doenças
+respiratórias em todo o mundo, especialmente entre crianças menores de cinco anos e idosos. O
+diagnóstico definitivo costuma envolver a análise de radiografias de tórax, um exame amplamente
+disponível, porém sujeito a variabilidade interobservador e à disponibilidade de radiologistas
+especializados, sobretudo em regiões com poucos recursos.
+
+Nos últimos anos, redes neurais convolucionais (CNNs) têm alcançado desempenho comparável ao de
+especialistas em diversas tarefas de imagem médica, impulsionadas pela disponibilidade de arquiteturas
+pré-treinadas em grandes bases de imagens naturais, como a ImageNet, e pela técnica de
+\textit{transfer learning}, que permite reaproveitar representações visuais genéricas em domínios com
+poucos dados rotulados, como costuma ser o caso da imagem médica.
+
+Este trabalho tem como objetivo desenvolver, treinar e avaliar um classificador de pneumonia em
+radiografias de tórax utilizando a arquitetura VGG16~\cite{simonyan2014vgg}, comparando duas estratégias
+distintas de adaptação do modelo pré-treinado ao domínio médico: (i) extração de características, na
+qual apenas o classificador final é treinado, e (ii) ajuste fino, no qual as últimas camadas
+convolucionais também são atualizadas com uma taxa de aprendizado reduzida. Complementarmente, aplica-se
+a técnica de \textit{Gradient-weighted Class Activation Mapping} (Grad-CAM)~\cite{selvaraju2017gradcam}
+para investigar a interpretabilidade dos modelos treinados, buscando entender se as regiões da imagem
+usadas para a decisão são clinicamente plausíveis.
+
+As principais contribuições deste artigo são: (1) uma comparação sistemática e reprodutível entre
+\textit{feature extraction} e \textit{fine-tuning} com a VGG16 para classificação de pneumonia; (2) uma
+análise quantitativa de métricas relevantes para o contexto clínico, com ênfase na revocação da classe
+positiva; e (3) uma análise qualitativa de interpretabilidade via Grad-CAM, discutindo tanto os pontos
+fortes quanto os riscos de vieses aprendidos pelo modelo.
+
+O restante do artigo está organizado da seguinte forma: a Seção~2 apresenta a fundamentação teórica e os
+trabalhos relacionados; a Seção~3 descreve os materiais e métodos, incluindo o dataset, o
+pré-processamento e a arquitetura utilizada; a Seção~4 detalha os experimentos realizados; a Seção~5
+apresenta os resultados quantitativos e qualitativos; a Seção~6 discute esses resultados; e a Seção~7
+traz as considerações finais e trabalhos futuros.
+
+\section{Fundamentação Teórica e Trabalhos Relacionados}
+
+\subsection{Redes Neurais Convolucionais e a Arquitetura VGG16}
+
+Redes Neurais Convolucionais (CNNs) são modelos de aprendizado profundo especializados em dados com
+estrutura em grade, como imagens, compostos tipicamente por camadas de convolução (que extraem
+características locais por meio de filtros deslizantes), camadas de \textit{pooling} (que reduzem a
+resolução espacial e conferem invariância a pequenas translações) e camadas densas (responsáveis pela
+decisão final de classificação). O treinamento se dá por retropropagação do erro, ajustando os pesos dos
+filtros para minimizar uma função de perda.
+
+A VGG16~\cite{simonyan2014vgg} é uma CNN de 16 camadas com peso (13 convolucionais e 3 densas na versão
+original), caracterizada pelo uso exclusivo de filtros convolucionais pequenos ($3\times3$) empilhados em
+sequência, intercalados por camadas de \textit{max-pooling} $2\times2$ que reduzem progressivamente a
+resolução espacial enquanto aumentam a profundidade de canais (de 64 a 512). Essa escolha de filtros
+pequenos permite campos receptivos efetivos equivalentes a filtros maiores, com menos parâmetros e mais
+não linearidades intermediárias, o que favorece a capacidade representacional da rede. Neste trabalho,
+utiliza-se a técnica de \textit{transfer learning}: os pesos convolucionais, pré-treinados no conjunto
+ImageNet (1,4 milhão de imagens naturais, 1000 classes), são reaproveitados como extrator de
+características genérico, e apenas um novo classificador — adaptado à tarefa binária NORMAL vs.
+PNEUMONIA — é adicionado ao final da rede.
+
+\subsection{Características do Problema e Métricas de Avaliação}
+
+A classificação de pneumonia a partir de radiografias de tórax é um problema de classificação binária
+com particularidades relevantes para a escolha das métricas de avaliação: (i) desbalanceamento de
+classes, uma vez que exames com pneumonia tendem a ser mais numerosos em bases hospitalares que exames
+normais; e (ii) assimetria de custo dos erros, já que um falso negativo (deixar de identificar um
+paciente doente) é, em geral, clinicamente mais grave que um falso positivo. Por esse motivo, além da
+acurácia, este trabalho reporta precisão, sensibilidade (\textit{recall} da classe positiva),
+especificidade (\textit{recall} da classe negativa), F1-\textit{score}, curva ROC e AUC-ROC, que juntas
+oferecem uma visão mais completa do comportamento do classificador do que a acurácia isoladamente.
+
+\subsection{Trabalhos Relacionados}
+
+A aplicação de CNNs à classificação de radiografias de tórax para detecção de pneumonia foi popularizada
+por Kermany et al.~\cite{kermany2018identifying}, que introduziram o conjunto de dados utilizado neste
+trabalho e demonstraram que modelos baseados em \textit{transfer learning} podem atingir desempenho
+próximo ao de especialistas humanos na triagem da doença.
+
+Rajpurkar et al.~\cite{rajpurkar2017chexnet} propuseram o CheXNet, uma DenseNet-121 de 121 camadas
+treinada no dataset ChestX-ray14, alcançando desempenho radiologista-nível na detecção de pneumonia a
+partir de radiografias frontais, e destacaram a importância de mapas de ativação para validar
+clinicamente as previsões do modelo.
+
+Diversos trabalhos subsequentes exploraram arquiteturas como VGG16, VGG19, ResNet e InceptionV3 no mesmo
+domínio, geralmente comparando estratégias de \textit{fine-tuning} parcial e total, bem como técnicas de
+aumento de dados para lidar com o desbalanceamento típico desses conjuntos, em que exemplos da classe
+patológica costumam ser mais numerosos que os da classe normal. Um ponto recorrente na literatura é a
+necessidade de interpretabilidade: mapas de ativação como Grad-CAM, Score-CAM e LIME têm sido usados
+para verificar se os modelos aprendem padrões clinicamente relevantes (opacidades e consolidações
+pulmonares) ou se se apoiam em artefatos espúrios do exame, como marcações de laterality ou bordas da
+imagem — um risco conhecido como \textit{shortcut learning}.
+
+Além da detecção binária de pneumonia, outros trabalhos exploraram tarefas correlatas de imagem médica
+com arquiteturas convolucionais pré-treinadas, como a classificação multi-rótulo de 14 patologias
+torácicas no ChestX-ray14, a segmentação de estruturas pulmonares com arquiteturas encoder-decoder do
+tipo U-Net, e a detecção de COVID-19 em radiografias e tomografias durante a pandemia, área em que a
+preocupação com vieses e \textit{shortcut learning} se tornou particularmente evidente, dado que
+modelos treinados às pressas em conjuntos de dados heterogêneos frequentemente aprendiam a distinguir a
+origem hospitalar da imagem, e não a doença em si. Esse contexto reforça a relevância metodológica de se
+combinar avaliação quantitativa tradicional com técnicas de interpretabilidade, como adotado no presente
+trabalho.
+
+Este trabalho se insere nessa linha, mas com foco específico na comparação controlada entre duas
+estratégias de \textit{transfer learning} com a mesma arquitetura (VGG16), avaliadas sob o mesmo
+protocolo experimental e complementadas por uma análise qualitativa de Grad-CAM sobre os próprios
+modelos treinados.
+
+\section{Materiais e Métodos}
+
+\subsection{Conjunto de Dados}
+
+Utilizou-se o conjunto público \textit{Chest X-Ray Images (Pneumonia)}~\cite{kermany2018identifying},
+composto por 5.856 radiografias de tórax pediátricas, divididas originalmente em duas classes:
+\textit{NORMAL} e \textit{PNEUMONIA} (esta última agregando casos bacterianos e virais). O conjunto
+apresenta desbalanceamento relevante, com aproximadamente três vezes mais imagens da classe
+\textit{PNEUMONIA} que da classe \textit{NORMAL}.
+
+Como o particionamento de validação original do dataset contém apenas 16 imagens, o que é insuficiente
+para uma validação estável, o conjunto de treino e validação originais foram unificados e reparticionados
+de forma estratificada na proporção 90/10, preservando o conjunto de teste original para garantir
+comparabilidade com a literatura. A Tabela~\ref{tab:dataset} resume a composição final.
+
+\begin{table}[H]
+\centering
+\caption{Composição do conjunto de dados após reparticionamento}
+\label{tab:dataset}
+\begin{tabular}{lccc}
+\toprule
+\textbf{Partição} & \textbf{Normal} & \textbf{Pneumonia} & \textbf{Total} \\
+\midrule
+Treino     & -- & -- & -- \\
+Validação  & -- & -- & -- \\
+Teste      & 234 & 390 & 624 \\
+\bottomrule
+\end{tabular}
+\end{table}
+\noindent \textit{(Preencher as colunas de treino/validação com as contagens reais obtidas na execução
+do notebook — Seção 3 do código.)}
+
+\subsection{Pré-processamento e Aumento de Dados}
+
+Todas as imagens foram redimensionadas para $224 \times 224$ pixels e convertidas para três canais
+(RGB), conforme exigido pela entrada da VGG16, e normalizadas com a função \texttt{preprocess\_input}
+específica da arquitetura (subtração da média de canal calculada sobre a ImageNet). Para o conjunto de
+treino, aplicou-se aumento de dados \textit{on-the-fly}: espelhamento horizontal aleatório, rotação
+leve ($\pm 5^{\circ}$), \textit{zoom} aleatório de até 10\% e variação de contraste, com o objetivo de
+reduzir o \textit{overfitting} e melhorar a generalização diante do tamanho limitado do conjunto de
+treino. Adicionalmente, calcularam-se pesos de classe (\textit{class weights}) inversamente
+proporcionais à frequência de cada classe, aplicados à função de perda durante o treinamento para
+mitigar o desbalanceamento.
+
+\subsection{Arquitetura}
+
+A arquitetura base é a VGG16~\cite{simonyan2014vgg}, composta por 13 camadas convolucionais organizadas
+em cinco blocos com \textit{max-pooling}, pré-treinada na ImageNet. A camada densa original de
+classificação (\textit{top}) foi removida e substituída por: uma camada de \textit{Global Average
+Pooling}, uma camada densa de 256 neurônios com ativação ReLU, uma camada de \textit{Dropout} ($p=0{,}5$)
+para regularização, e uma camada de saída com um neurônio e ativação sigmoide, adequada à classificação
+binária.
+
+\subsection{Estratégias de Treinamento}
+
+Foram conduzidos dois experimentos com a mesma arquitetura base, descritos na Seção~4. Ambos utilizam o
+otimizador Adam, função de perda \textit{binary cross-entropy}, e as métricas de acompanhamento
+acurácia, precisão, revocação e AUC. Empregou-se \textit{early stopping} monitorando o AUC de validação
+(paciência de 4 épocas) e redução da taxa de aprendizado em plateau (\textit{ReduceLROnPlateau}), para
+evitar overfitting e estabilizar a convergência.
+
+\subsection{Interpretabilidade com Grad-CAM}
+
+Para investigar quais regiões da imagem mais contribuíram para a decisão de cada modelo, aplicou-se
+Grad-CAM~\cite{selvaraju2017gradcam} sobre a última camada convolucional da VGG16
+(\texttt{block5\_conv3}). O gradiente da probabilidade prevista para a classe de saída é calculado em
+relação aos mapas de ativação dessa camada; a média espacial desses gradientes pondera os canais dos
+mapas de ativação, produzindo um mapa de calor que, ao ser sobreposto à imagem original, evidencia as
+regiões mais relevantes para a predição.
+
+\subsection{Formulação Matemática do Grad-CAM}
+
+Formalmente, para uma classe $c$ (aqui, a classe \textit{PNEUMONIA}) e um mapa de ativação
+$A^k \in \mathbb{R}^{u \times v}$ do $k$-ésimo canal da última camada convolucional, o peso de importância
+$\alpha_k^c$ é obtido pela média global dos gradientes da pontuação $y^c$ (antes da sigmoide) em relação
+a cada ativação:
+
+\begin{equation}
+\alpha_k^c = \frac{1}{Z} \sum_{i=1}^{u} \sum_{j=1}^{v} \frac{\partial y^c}{\partial A_{ij}^k}
+\label{eq:alpha}
+\end{equation}
+
+\noindent em que $Z = u \times v$ é o número de posições espaciais do mapa. O mapa de calor final é obtido
+pela combinação linear ponderada dos canais, seguida de uma não linearidade ReLU que preserva apenas as
+contribuições positivas para a classe de interesse:
+
+\begin{equation}
+L_{Grad\text{-}CAM}^c = \text{ReLU}\left( \sum_{k} \alpha_k^c \, A^k \right)
+\label{eq:gradcam}
+\end{equation}
+
+O mapa $L_{Grad\text{-}CAM}^c$, de menor resolução que a imagem de entrada (proveniente da última
+camada convolucional, $14 \times 14$ no caso da VGG16 com entrada $224 \times 224$), é então
+redimensionado por interpolação e sobreposto à imagem original com transparência, permitindo a
+visualização direta das regiões mais influentes na decisão do modelo.
+
+\subsection{Ambiente Experimental e Reprodutibilidade}
+
+Os experimentos foram implementados em Python 3.10, utilizando TensorFlow/Keras para construção e
+treinamento dos modelos, e \texttt{scikit-learn} para o cálculo das métricas de avaliação. A
+Tabela~\ref{tab:hparams} resume os principais hiperparâmetros utilizados em cada experimento. Todo o
+código, incluindo o notebook completo (\texttt{pneumonia\_vgg16\_gradcam.ipynb}), encontra-se disponível
+no repositório público do projeto, juntamente com instruções detalhadas de execução no arquivo
+\texttt{README.md}, de modo a garantir a reprodutibilidade dos resultados aqui reportados.
+
+\begin{table}[H]
+\centering
+\caption{Hiperparâmetros utilizados em cada experimento}
+\label{tab:hparams}
+\begin{tabular}{lll}
+\toprule
+\textbf{Hiperparâmetro} & \textbf{Exp. 1} & \textbf{Exp. 2} \\
+\midrule
+Base convolucional      & congelada        & \texttt{block5} treinável \\
+Otimizador              & Adam              & Adam \\
+Taxa de aprendizado     & $1\times10^{-3}$  & $1\times10^{-5}$ \\
+Tamanho de lote          & 32                & 32 \\
+Épocas (máx.)           & 15                & 10 \\
+\textit{Early stopping} & AUC val., paci. 4 & AUC val., paci. 4 \\
+\textit{Dropout}        & 0{,}5             & 0{,}5 \\
+Resolução de entrada    & $224\times224$    & $224\times224$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Todas as sementes aleatórias (\texttt{numpy}, \texttt{random} e \texttt{TensorFlow}) foram fixadas em
+$42$ para favorecer a reprodutibilidade, embora pequenas variações numéricas possam ocorrer devido a
+operações não determinísticas em GPU.
+
+\section{Experimentos}
+
+\subsection{Experimento 1 — Extração de Características}
+
+No primeiro experimento, todos os pesos da base convolucional da VGG16 permanecem \textbf{congelados}
+(não treináveis), e apenas o classificador denso adicionado ao final é treinado do zero, por até 15
+épocas, com taxa de aprendizado inicial de $10^{-3}$. Essa estratégia é computacionalmente mais barata e
+menos propensa a overfitting em conjuntos de dados pequenos, mas pode limitar a capacidade do modelo de
+capturar padrões específicos do domínio radiográfico, uma vez que os filtros convolucionais permanecem
+os mesmos aprendidos sobre imagens naturais da ImageNet.
+
+\subsection{Experimento 2 — Ajuste Fino (Fine-Tuning)}
+
+No segundo experimento, partiu-se dos pesos do classificador já treinado no Experimento~1 e
+descongelou-se o último bloco convolucional da VGG16 (\texttt{block5}), mantendo os quatro primeiros
+blocos congelados. O treinamento prosseguiu por até 10 épocas adicionais com taxa de aprendizado
+substancialmente menor ($10^{-5}$), de modo a ajustar suavemente os filtros de alto nível ao domínio das
+radiografias de tórax sem destruir as representações genéricas aprendidas na ImageNet, uma prática usual
+para evitar o esquecimento catastrófico em \textit{fine-tuning}.
+
+\subsection{Protocolo de Avaliação}
+
+Ambos os modelos foram avaliados sobre o mesmo conjunto de teste, nunca utilizado durante o treinamento
+ou a seleção de hiperparâmetros. As métricas reportadas são: acurácia, precisão, sensibilidade
+(\textit{recall} da classe PNEUMONIA), especificidade (\textit{recall} da classe NORMAL),
+F1-\textit{score}, curva ROC e área sob a curva ROC (AUC-ROC), além da matriz de confusão. Dado o
+contexto clínico, atribui-se atenção especial à sensibilidade, pois falsos negativos (pacientes doentes
+classificados como normais) representam um erro mais custoso que falsos positivos em um cenário de
+triagem.
+
+Após a comparação quantitativa entre os dois experimentos, o modelo com o melhor desempenho (maior
+AUC-ROC) é selecionado para a etapa de interpretabilidade: aplica-se Grad-CAM sobre esse único modelo,
+gerando mapas de ativação para três grupos de exemplos do conjunto de teste — classificados
+corretamente, falsos positivos e falsos negativos — permitindo comparar qualitativamente o comportamento
+do modelo entre acertos e diferentes tipos de erro.
+
+\section{Resultados}
+
+\subsection{Resultados Quantitativos}
+
+A Tabela~\ref{tab:resultados} apresenta a comparação entre os dois experimentos no conjunto de teste
+(precisão, sensibilidade e F1 calculados em relação à classe \textit{PNEUMONIA}, a classe positiva).
+
+\begin{table}[H]
+\centering
+\caption{Comparação de métricas entre os experimentos no conjunto de teste}
+\label{tab:resultados}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lcccccc}
+\toprule
+\textbf{Modelo} & \textbf{Acc.} & \textbf{Prec.} & \textbf{Sens.} & \textbf{Espec.} & \textbf{F1} & \textbf{AUC} \\
+\midrule
+Exp. 1 (Feature Extraction) & 0,64 & 0,98 & 0,43 & 0,98 & 0,60 & 0,895 \\
+Exp. 2 (Fine-Tuning)        & 0,78 & 0,85 & 0,79 & 0,76 & 0,82 & 0,874 \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\textit{(Inserir aqui, como Figura~1, as curvas de treinamento — perda e acurácia por época — dos dois
+experimentos, geradas na Seção~8 do notebook; como Figura~2, as matrizes de confusão de cada experimento
+obtidas na Seção~9; e como Figura~3, as curvas ROC sobrepostas dos dois modelos, também da Seção~9.)}
+
+\subsection{Exemplos de Predições e de Erros}
+
+\textit{(Inserir aqui, como Figura~4, uma grade com exemplos de radiografias classificadas corretamente
+pelo melhor modelo — gerada na Seção~10/11 do notebook. Em seguida, como Figura~5 e Figura~6,
+respectivamente, exemplos de falsos positivos e de falsos negativos. Descrever brevemente o que se
+observa visualmente nessas imagens antes de interpretá-las na Seção~6 — por exemplo, se os falsos
+negativos correspondem a opacidades sutis ou a radiografias de menor qualidade.)}
+
+\subsection{Análise de Interpretabilidade (Grad-CAM)}
+
+Conforme descrito na Seção~3.5, o Grad-CAM foi aplicado apenas ao modelo com melhor AUC-ROC entre os
+dois experimentos. \textit{(Inserir aqui, como Figura~7, os mapas Grad-CAM gerados na Seção~11 do
+notebook para os três grupos de exemplos — acertos, falsos positivos e falsos negativos — do melhor
+modelo. Descrever objetivamente as regiões destacadas em cada grupo, reservando a interpretação clínica
+mais aprofundada para a Seção~6.)}
+
+\section{Discussão}
+
+\subsection{Comparação entre os Experimentos}
+
+Os resultados da Tabela~\ref{tab:resultados} revelam uma dissociação importante entre AUC-ROC e
+desempenho no limiar de decisão padrão ($p \geq 0{,}5$). O Experimento~1 (base congelada) obteve a maior
+AUC-ROC (0,895 contra 0,874 do Experimento~2), o que, segundo o critério de seleção adotado neste
+trabalho, o qualifica como o "melhor modelo" para a etapa de Grad-CAM. No entanto, no limiar padrão, o
+Experimento~1 apresenta sensibilidade de apenas 0,43 para a classe PNEUMONIA — ou seja, deixa de
+identificar corretamente mais da metade dos casos positivos —, compensada por uma especificidade muito
+alta (0,98) e precisão de 0,98: o modelo praticamente só prevê PNEUMONIA quando está muito confiante,
+comportando-se de forma excessivamente conservadora. Esse padrão é típico de \textit{feature extraction}
+com poucas épocas de treinamento do classificador: a base convolucional, mantida intacta desde a
+ImageNet, produz representações que separam razoavelmente bem as classes em termos de \textit{ranking}
+(daí a AUC elevada), mas o classificador raso treinado sobre ela não está bem calibrado no limiar
+$0{,}5$.
+
+Já o Experimento~2 (\textit{fine-tuning} do bloco \texttt{block5}) apresentou desempenho substancialmente
+mais equilibrado: acurácia de 0,78, sensibilidade de 0,79 e F1 de 0,82 para a classe PNEUMONIA, ao custo
+de uma AUC ligeiramente menor e de especificidade mais baixa (0,76). Isso sugere que permitir que os
+filtros de mais alto nível da VGG16 se adaptem ao domínio radiográfico teve um efeito prático maior sobre
+a qualidade das predições no limiar padrão do que a métrica agregada AUC deixa transparecer.
+
+Esse achado é, em si, uma lição metodológica relevante: \textbf{a AUC, isoladamente, não é suficiente
+para escolher o "melhor" modelo em um cenário clínico}, pois ela mede a qualidade da separação das
+classes ao longo de todos os limiares possíveis, e não o comportamento no ponto de operação efetivamente
+usado.
+Um sistema de triagem de pneumonia com sensibilidade de 0,43, como o do Experimento~1, seria
+inaceitável na prática, apesar de sua AUC superior — reforçando que a escolha do "melhor modelo" deveria,
+idealmente, priorizar a sensibilidade ou considerar o ajuste do limiar de decisão (e não apenas a AUC),
+um ponto que retomamos como limitação metodológica na Seção~6.4.
+
+\subsection{Análise de Erros e Dificuldades}
+
+A partir da matriz de confusão do Experimento~1 (Seção~5.1), com sensibilidade de 0,43 sobre 390 casos
+de PNEUMONIA no conjunto de teste, estima-se que aproximadamente 222 exames de pneumonia tenham sido
+classificados incorretamente como NORMAL (falsos negativos) — um número expressivo para um cenário de
+triagem. Já os falsos positivos são raros nesse modelo (especificidade de 0,98 sobre 234 casos NORMAL
+implica poucos falsos alarmes). \textit{(Complementar aqui, a partir da inspeção visual das Figuras 4-7
+geradas no notebook — Seção~10/11 —, se os falsos negativos concentram-se em radiografias com opacidades
+sutis, contraste ruim, ou posicionamento atípico do paciente, e se os mapas Grad-CAM desses casos mostram
+ativação fraca ou dispersa, indicando baixa confiança do modelo mesmo quando erra.)} Já no Experimento~2,
+a sensibilidade bem mais alta (0,79) implica muito menos falsos negativos (em torno de 82 casos), às
+custas de mais falsos positivos que no Experimento~1 (especificidade de 0,76 contra 0,98). Do ponto de
+vista prático, a sensibilidade da classe \textit{PNEUMONIA} é o indicador mais relevante para uma
+aplicação de triagem, já que a omissão de um caso positivo (falso negativo) tem custo clínico maior que
+um alarme falso, que tipicamente seria revisado por um radiologista — o que reforça a preferência
+prática pelo Experimento~2 apesar de sua AUC nominalmente menor.
+
+\subsection{Impacto dos Hiperparâmetros e Custo Computacional}
+
+A redução de duas ordens de grandeza na taxa de aprendizado do Experimento~2 ($10^{-5}$ frente a
+$10^{-3}$ do Experimento~1) foi essencial para viabilizar o \textit{fine-tuning} sem destruir os pesos
+pré-treinados do bloco \texttt{block5}: taxas mais altas nessa etapa tendem a causar esquecimento
+catastrófico das representações aprendidas na ImageNet. O uso de \textit{early stopping} monitorando a
+AUC de validação, combinado com \textit{class\_weight} para compensar o desbalanceamento entre as
+classes NORMAL e PNEUMONIA, também contribuiu para evitar que o treinamento convergisse para um
+classificador trivial que sempre prevê a classe majoritária. \textit{(Complementar aqui com o tempo de
+treinamento aproximado de cada experimento e o tempo médio de inferência por imagem observados na
+execução do notebook — visíveis no log de saída de cada célula de treinamento no Colab.)}
+
+\subsection{Limitações e Generalização}
+
+Este estudo apresenta limitações que devem ser consideradas na interpretação dos resultados: (i) o
+conjunto de dados provém de um único centro de imagem e de uma população pediátrica específica, o que
+pode limitar a generalização para outras populações e equipamentos — fenômeno conhecido como
+\textit{domain shift}; (ii) não foi realizada validação cruzada, e os resultados refletem uma única
+divisão treino/validação/teste; (iii) o desbalanceamento de classes, embora mitigado por pesos de classe
+e aumento de dados, ainda pode introduzir viés nas predições; e (iv) a análise de Grad-CAM é qualitativa
+e não substitui uma validação clínica formal por especialistas. Modelos como o aqui desenvolvido devem
+ser entendidos como ferramentas de apoio à decisão, e não como substitutos do julgamento médico.
+
+\subsection{Comparação com Trabalhos Relacionados}
+
+Os resultados obtidos neste trabalho podem ser comparados, em ordem de grandeza, aos relatados por
+Kermany et al.~\cite{kermany2018identifying} e por trabalhos que utilizam CheXNet~\cite{rajpurkar2017chexnet}
+no mesmo domínio de classificação de pneumonia em radiografias pediátricas. A AUC-ROC obtida neste
+trabalho (0,895 no Experimento~1; 0,874 no Experimento~2) situa-se em uma faixa razoável frente a
+estudos da literatura sobre o mesmo dataset, que costumam reportar AUC entre 0,90 e 0,97 para
+arquiteturas mais profundas ou com \textit{fine-tuning} mais extenso. A sensibilidade obtida no
+Experimento~2 (0,79) fica abaixo dos valores tipicamente reportados por esses trabalhos (frequentemente
+acima de 0,90), o que pode ser atribuído a fatores como: o número reduzido de épocas de treinamento
+usado neste projeto (por restrições de tempo/computação), o congelamento de quatro dos cinco blocos
+convolucionais da VGG16 mesmo no cenário de \textit{fine-tuning}, e a ausência de técnicas adicionais de
+regularização ou balanceamento mais agressivas (como \textit{oversampling} da classe minoritária) usadas
+em alguns desses trabalhos.
+
+\section{Conclusão}
+
+Este trabalho comparou duas estratégias de \textit{transfer learning} com a arquitetura VGG16 para
+classificação de pneumonia em radiografias de tórax, avaliando-as tanto quantitativamente, por meio de
+métricas padrão de classificação, quanto qualitativamente, por meio de mapas de interpretabilidade
+Grad-CAM. Os resultados mostraram que a extração de características com a base congelada (Experimento~1)
+obteve a maior AUC-ROC (0,895), mas à custa de uma sensibilidade muito baixa (0,43) para a classe
+PNEUMONIA no limiar de decisão padrão, enquanto o ajuste fino do último bloco convolucional
+(Experimento~2) produziu um classificador mais equilibrado, com sensibilidade de 0,79 e F1 de 0,82,
+apesar de uma AUC ligeiramente menor (0,874). O principal achado deste trabalho é, portanto, metodológico:
+a métrica AUC, isoladamente, não captura adequadamente o comportamento clinicamente relevante de um
+classificador no seu ponto de operação, reforçando a necessidade de reportar sensibilidade e
+especificidade lado a lado com métricas agregadas em aplicações médicas. Como trabalhos futuros,
+sugere-se: treinar por mais épocas e com técnicas adicionais de regularização para reduzir a lacuna de
+sensibilidade observada; ajustar o limiar de decisão (em vez de usar $0{,}5$ por padrão) como estratégia
+adicional de calibração; avaliar arquiteturas adicionais (ResNet-50, DenseNet-121, InceptionV3) sob o
+mesmo protocolo; validar o modelo em bases externas para avaliar a generalização entre centros de
+imagem; e explorar métodos de calibração de incerteza para tornar as predições mais confiáveis em um
+cenário de apoio à decisão clínica.
+
+\begin{thebibliography}{9}
+
+\bibitem{simonyan2014vgg}
+Simonyan, K.; Zisserman, A. Very Deep Convolutional Networks for Large-Scale Image Recognition.
+\textit{arXiv preprint arXiv:1409.1556}, 2014.
+
+\bibitem{selvaraju2017gradcam}
+Selvaraju, R. R.; Cogswell, M.; Das, A.; Vedantam, R.; Parikh, D.; Batra, D. Grad-CAM: Visual
+Explanations from Deep Networks via Gradient-based Localization. In: \textit{Proceedings of the IEEE
+International Conference on Computer Vision (ICCV)}, 2017, p. 618--626.
+
+\bibitem{kermany2018identifying}
+Kermany, D. S. et al. Identifying Medical Diagnoses and Treatable Diseases by Image-Based Deep
+Learning. \textit{Cell}, v. 172, n. 5, p. 1122--1131, 2018.
+
+\bibitem{rajpurkar2017chexnet}
+Rajpurkar, P. et al. CheXNet: Radiologist-Level Pneumonia Detection on Chest X-Rays with Deep Learning.
+\textit{arXiv preprint arXiv:1711.05225}, 2017.
+
+\end{thebibliography}
+
+\end{document}
